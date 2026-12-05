@@ -20,7 +20,7 @@ function validateEnvironment(){
 }
 
 async function seedUsers(db, passwordHash, now){
-    const userCollection = db.collection('users');
+    const usersCollection = db.collection('users');
 
     const users = [
         {
@@ -37,7 +37,7 @@ async function seedUsers(db, passwordHash, now){
 
 
     for(const user of users){
-        await userCollection.updateOne(
+        await usersCollection.updateOne(
             {email: user.email},
             {
                 $set:{ // Update (if exists)
@@ -57,12 +57,31 @@ async function seedUsers(db, passwordHash, now){
 
     }
 
-    // return ;
+    const getUsers = await usersCollection.find({email:{$in: users.map(user=>user.email)}}).toArray();
+    return Object.fromEntries(getUsers.map(user=>[user.seedKey,user]));
+
+    // Array
+    // [
+    //     {id: OejectId(....),seedKey: "Demo Admin",username: "Demo Admin",....}
+    //     {id: OejectId(....),seedKey: "Demo Admin",username: "Demo Admin",....}
+    // ]
+
+    // map()
+    // [
+    //     ["sun-admin",{id: OejectId(....),seedKey: "sun Admin",username: "Demo Admin",....}]
+    //     ["moon-user",{id: OejectId(....),seedKey: "moon User",username: "Demo Admin",....}]
+    // ]
+
+    // Oeject.fromEntries change to key value object
+    // {
+    //     "sun-admin": {id: OejectId(....),seedKey: "Demo Admin",username: "Demo Admin",....}
+    //     "moon-user": {id: OejectId(....),seedKey: "Demo Admin",username: "Demo Admin",....}
+    // }
 }
 
 async function seedPosts(db, seededUsers, now){
-    const postCollection = db.collection('posts');
-    const demoadmin = seedUsers();
+    const postsCollection = db.collection('posts');
+    const demoadmin = seededUsers['sun-admin'];
 
     const posts = [
         {
@@ -83,15 +102,15 @@ async function seedPosts(db, seededUsers, now){
 
 
     for(const post of posts){
-        await postCollection.updateOne(
+        await postsCollection.updateOne(
             {slug: post.slug},
             {
                 $set:{ // Update (if exists)
                     ...post,
                     seedSource,
                     updatedAt:now,
-                    userId: '',
-                    autherName: '',
+                    userId: demoadmin._id,
+                    autherName: demoadmin.username,
                     imageURL: null,
                     imageURLS: [],
                     updatedAt: now,
@@ -104,32 +123,117 @@ async function seedPosts(db, seededUsers, now){
                     createdAt: now
                 } 
             },
-            {upsert: true} // 
+            {upsert: true} // magic (Update if exists, Create if not exists)
 
         )
 
     }
+
+    const getPosts = await postsCollection.find({slug: {$in: posts.map(post=>post.slug)}}).toArray();
+    return Object.fromEntries(getPosts.map(post=>[post.seedKey,post]));
 }
 
 async function seedComments(db, seededUsers, seededPosts, now){
-    
+    const commentsCollection = db.collection('comments');
+    const demoadmin = seededUsers['sun-admin'];
+
+    if(!demoadmin){
+        throw new Error("The seeded student account could not be loaded.");
+    }
+
+    const comments = [
+        {
+            seedKey: "mango-comment-1",
+            postKey: "mango-post",
+            message: "Mangos are now in season."
+        },
+        {
+            seedKey: "apple-comment-1",
+            postKey: "apple-post",
+            message: "Apples are out of season."
+        },
+    ];
+
+
+    for(const comment of comments){
+        const post = seededPosts[comment.postKey];
+
+        if(!post){
+            throw new Error(`Seeded post not found: ${comment.postKey}`);
+        }
+        await commentsCollection.updateOne(
+            {seedKey: comment.seedKey},
+            {
+                $set: {
+                    seedSource,
+                    postId: post._id,
+                    userId: demoadmin._id,
+                    name: demoadmin.username,
+                    message: comment.message,
+                    updatedAt: now
+                },
+                $setOnInsert: {
+                    createdAt: now
+                }
+            },
+            {upsert: true}
+        )
+    }
+}
+
+async function seedAboutPage(db,now){
+    await db.collection("pages").updateOne(
+        {slug: "about"},
+        {
+            $set: {
+                slug: "about",
+                title: "About Our Node.js Class",
+                body: "This is the default demo about page contents",
+                imageurls: [],
+                seedSource,
+                updatedAt: now
+            },
+            $setOnInsert: {
+                createdAt: now
+            }
+        },
+        {upsert: true}
+    )
 }
 
 async function printSeedSummary(db){
 
+    const [users, posts, comments] = await Promise.all([
+        db.collection("users").countDocuments({seedSource}),
+        db.collection("posts").countDocuments({seedSource}),
+        db.collection("comments").countDocuments({seedSource}),
+    ]);
+
+    console.log("Database seeding completed successfully");
+    console.log(`Seeded users: ${users}`);
+    console.log(`Seeded posts: ${posts}`);
+    console.log(`Seeded comments: ${comments}`);
+    console.log(`Demo emails: demoadmin@gmail.com, demouser@gmail.com`);
+    console.log("This password is the SEED_USER_PASSWORD value from your .env file.");
 }
 
 async function main(){
     validateEnvironment();
-    client = new MongoClient(dbURL);
+    const client = new MongoClient(dbURL);
 
     try{
+        await client.connect();
+
         const db = client.db(dbName);
+        const passwordHash = await bcrypt.hash(seedUserPassword,10); // 10 does not mean password length, salt rounds or cost factor
         const now = new Date();
-        const passwordHash = await bcrypt.hash(seedUserPassword,10);
         
-        const seedUsers = await seedUsers(db,passwordHash,now);
-        await seedPosts(db,seedUsers,now);
+        const seededUsers = await seedUsers(db,passwordHash,now);
+        const seededPosts = await seedPosts(db, seededUsers,now);
+        
+        await seedComments(db, seededUsers, seededPosts, now);
+        await seedAboutPage(db,now);
+        await printSeedSummary(db);
     }finally{
         await client.close();
     }
